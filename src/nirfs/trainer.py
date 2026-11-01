@@ -1,20 +1,19 @@
-'''
-This file contains the training logic for the NIRFS framework.
+# Training logic for the NIRFS framework.
 
-We conduct training with a short fluid sequence segments uniformly sampled from the full length sequences.
-The buffer and DHNODE are updated based on every frame of each segment 
-The decoder is updated based on every frame uniformly downsampled from each segment 
+# We conduct training with a short fluid sequence segments uniformly sampled from the full length sequences.
+# The buffer and DHNODE are updated based on every frame of each segment 
+# The decoder is updated based on every frame uniformly downsampled from each segment 
 
-In the same epoch, we iterate through the same number of frames of SDF samples as the total numer of framed in a training set
-The buffer and decoder are updated at each batch.
-The neural ODEs arre updated on the order of eery 10 batches. 
+# In the same epoch, we iterate through the same number of frames of SDF samples as the total numer of framed in a training set
+# The buffer and decoder are updated at each batch.
+# The neural ODEs arre updated on the order of eery 10 batches. 
 
-'''
 import os
 import numpy as np
 import torch as tc
 from torch import nn
 from torch.utils.data import DataLoader
+import time
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 
@@ -22,19 +21,22 @@ import matplotlib.pyplot as plt
 # with the SDF sample dataset
 class NIRFSTrainer:
     def __init__(self, device, dhnode, inr, seg_dataset, n_sims, n_frames, batch_size=1, 
-                 latent_dim = 32, lr_dhnode=1e-3, lr_inr=1e-3, lr_latent=0.01, lamb=2.0, 
+                 latent_dim = 32, lr_dhnode=1e-3, lr_log_params=1e-2, lr_inr=1e-3, lr_latent=0.01, lamb=2.0, 
                  lamb_max = 2000.0, lamb_growth=1.0, seg_len_growth=None, seg_len_max=None, 
                  num_epochs=1000, checkpoint_dir=None, 
                  checkpoint_every=10, ode_every=10, tolerance=1e-4):
-        
+
         self.device = device
         self.batch_size = batch_size
         self.dhnode = dhnode.to(device)
         self.inr = inr.to(device)
         self.seg_loader = DataLoader(seg_dataset, batch_size=self.batch_size)
+
         self.lr_inr = lr_inr
         self.lr_latent = lr_latent 
         self.lr_dhnode = lr_dhnode
+        self.lr_log_params = lr_log_params  # mass and damping, which are log-parametrized
+
 
         self.lamb = lamb
         self.lamb_max = lamb_max
@@ -47,7 +49,11 @@ class NIRFSTrainer:
         self.latent_dim = latent_dim
         self.z_buffer = nn.Parameter(tc.zeros((n_sims, n_frames, 2 * latent_dim), device=device))  # Initialize z_buffer with appropriate dimensions
 
-        self.optimizer_dhnode = tc.optim.Adam(self.dhnode.parameters(), lr=self.lr_dhnode)
+        log_params = [self.dhnode.log_m, self.dhnode.log_epsilon]
+        energy_params = [p for n, p in self.dhnode.named_parameters() if n not in ("log_m", "log_epsilon")]
+        self.optimizer_dhnode = tc.optim.Adam([{"params": energy_params, "lr": self.lr_dhnode},
+                                               {"params": log_params, "lr": self.lr_log_params}])
+
         self.optimizer_inr = tc.optim.Adam([{"params": self.inr.parameters(), "lr": self.lr_inr}, {"params": [self.z_buffer], "lr": self.lr_latent}])
 
         self.epochs = num_epochs
@@ -58,6 +64,7 @@ class NIRFSTrainer:
 
         self.training_loss_history = []
         self.relative_rollout_error_history = []
+        self.diagnostics_history = []
 
     def checkpoint_path(self):
         """Return the path to the latest checkpoint file"""
@@ -82,7 +89,8 @@ class NIRFSTrainer:
                 "optimizer_dhnode_state_dict": self.optimizer_dhnode.state_dict(),
                 "optimizer_inr_state_dict": self.optimizer_inr.state_dict(),
                 "training_loss_history": self.training_loss_history,
-                "relative_rollout_error_history": self.relative_rollout_error_history
+                "relative_rollout_error_history": self.relative_rollout_error_history,
+                "diagnostics_history": self.diagnostics_history
             }, self.checkpoint_path())
 
     def load_checkpoint(self):
@@ -100,6 +108,7 @@ class NIRFSTrainer:
             self.lamb = checkpoint['lamb']
             self.training_loss_history = checkpoint.get('training_loss_history', [])
             self.relative_rollout_error_history = [tuple(e) for e in checkpoint.get('relative_rollout_error_history', [])]
+            self.diagnostics_history = checkpoint.get('diagnostics_history', [])
 
             return checkpoint["epoch"] + 1, checkpoint["global_step"]
 
@@ -140,7 +149,10 @@ class NIRFSTrainer:
             if self.seg_len_growth:
                 seg_ds.seg_len = min(self.seg_len_start * 2 ** (epoch // self.seg_len_growth), self.seg_len_max or last_frame) 
 
-            for batch in self.seg_loader:
+            # progress within the epoch: speed and the latest losses, so a stalled run shows up before the epoch ends
+            progress = tqdm(self.seg_loader, desc=f"Epoch {epoch + 1}/{num_epochs}", unit="batch", leave=False)
+            for batch in progress:
+                batch_start = time.perf_counter()
                 # transfer to GPU
                 batch = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
                 # extract information from the batch
@@ -172,16 +184,27 @@ class NIRFSTrainer:
                 loss = loss_sdf + self.lamb * loss_ode + loss_steady
 
                 self.optimizer_inr.zero_grad()
-                self.optimizer_dhnode.zero_grad()
-
                 loss.backward()
-
-                # update the global step before taking optimizer steps
                 self.optimizer_inr.step()
-                if global_step % self.ode_every == 0:
+
+                # accumulate the DHNODE gradients over ode_every batches, then take one step with their average
+                if (global_step + 1) % self.ode_every == 0:
+                    for p in self.dhnode.parameters():
+                        if p.grad is not None:
+                            p.grad /= self.ode_every
                     self.optimizer_dhnode.step()
+                    self.optimizer_dhnode.zero_grad()
+
                 global_step += 1
+
                 epoch_losses.append([loss_sdf.item(), loss_ode.item(), loss_steady.item()])
+                # time the first batches of the run, so a slow or stuck ODE solve shows up right away
+                if global_step - self.global_step <= 3:
+                    print(f"batch {global_step}: {time.perf_counter() - batch_start:.2f} s, "
+                          f"SDF {loss_sdf.item():.4g}, ODE {loss_ode.item():.4g}, Steady {loss_steady.item():.4g}", flush=True)
+                if len(epoch_losses) % 10 == 0:
+                    progress.set_postfix(sdf=f"{epoch_losses[-1][0]:.3g}", ode=f"{epoch_losses[-1][1]:.3g}",
+                                         steady=f"{epoch_losses[-1][2]:.3g}")
 
             training_loss_history.append([float(l) for l in np.mean(epoch_losses, axis=0)])
 
@@ -192,15 +215,18 @@ class NIRFSTrainer:
             print(f'Epoch [{epoch+1}/{num_epochs}], Loss SDF: {sdf_l:.4f}, Loss ODE: {ode_l:.4f}, Loss Steady: {steady_l:.4f}')
 
             converged = False
-            # check convergence for the full trajectories rolles out by the latent ODEs
+            # check convergence for the full trajectories rolled out by the latent ODEs
             if (epoch + 1) % self.checkpoint_every == 0:
                 relative_rollout_error = self.rollout_error()
-                relative_rollout_error_history.append((epoch + 1, relative_rollout_error)) 
+                relative_rollout_error_history.append((epoch + 1, relative_rollout_error))
                 print(f'Relative Rollout Error: {relative_rollout_error:.6f}')
 
-                if relative_rollout_error < self.convergence_tolerance:
-                    print("Convergence reached based on rollout error. Stopping training.")
-                    break
+                # learned mass and damping, and whether the latent state settles by t_steady
+                diagnostics = self.latent_diagnostics(t_steady)
+                self.diagnostics_history.append({"epoch": epoch + 1, "lambda": self.lamb, "seg_len": seg_ds.seg_len, **diagnostics})
+                print(f"lambda {self.lamb:.1f}, seg_len {seg_ds.seg_len}, mass {diagnostics['mass']:.3f}, "
+                      f"damping {diagnostics['damping']:.2e}, |q| {[round(v, 2) for v in diagnostics['q_norm']]}, "
+                      f"|p| {[round(v, 2) for v in diagnostics['p_norm']]}")
 
                 converged = relative_rollout_error < self.convergence_tolerance
 
@@ -208,8 +234,9 @@ class NIRFSTrainer:
                     self.save_checkpoint(epoch, global_step)
 
             if converged:
-                print("Convergence reached. Stopping training.")
+                print("Convergence reached based on rollout error. Stopping training.")
                 break
+
 
         if self.checkpoint_dir and epoch >= start_epoch:
             self.save_checkpoint(epoch, global_step)
@@ -218,31 +245,55 @@ class NIRFSTrainer:
 
     def rollout_error(self):
         """Compute the rollout error for the latent ODE trajectories, as the buffer is also trained,
-          we can compare the buffer with the rolled out latent ODE trajectories"""
+        we can compare the buffer with the rolled out latent ODE trajectories
+        
+        Output:
+            float: Relative rollout error normalized by the variance of the z_buffer
+        
+        """
+
+        n_sims, n_frames, _ = self.z_buffer.shape
+        # obtain t_eval for all simulations and frames, and roll out the latent ODE trajectories
+        t_eval = tc.arange(n_frames, dtype=tc.float32, device=self.device).expand(n_sims, -1)
+        z_roll = self.dhnode.rollout(self.z_buffer[:, 0], t_eval=t_eval)
         with tc.no_grad():
-            n_sims, n_frames, _ = self.z_buffer.shape
-            # obtain t_eval for all simulations and frames, and roll out the latent ODE trajectories
-            t_eval = tc.arange(n_frames, dtype = tc.float32, device=self.device).expand(n_sims, -1)
-            z_roll = self.dhnode.integrate_latent_ode(self.z_buffer[:, 0], t_eval=t_eval)
             rollout_error = tc.mean((self.z_buffer - z_roll) ** 2)
-            # return the normalized rollout error by the variance of the z_buffer to account for scale differences 
+            # return the normalized rollout error by the variance of the z_buffer to account for scale differences
             return (rollout_error / (self.z_buffer.var(dim=1).mean() + 1e-12)).item()
 
+    def latent_diagnostics(self, t_steady):
+        """Learned mass and damping, and the size of q and p at the first frame, the last frame and t_steady
+        Input:
+            t_steady (int): Time step to evaluate the latent state for steady state diagnostics
+        Output:
+            dict: Dictionary containing mass, damping, and norms of q and p at different time points
+        """
+        z0 = self.z_buffer[:, 0].detach()
+        t = tc.tensor([0.0, self.z_buffer.shape[1] - 1.0, float(t_steady)], device=self.device).expand(len(z0), -1)
+        q, p = self.dhnode.rollout(z0, t).chunk(2, dim=-1)
+        return {"mass": self.dhnode.log_m.exp().mean().item(),
+                "damping": self.dhnode.log_epsilon.exp().mean().item(),
+                "q_norm": q.norm(dim=-1).mean(0).tolist(),
+                "p_norm": p.norm(dim=-1).mean(0).tolist()}
+
+
     def visualize_loss(self, history):
-        """Visualize the training loss history for SDF, ODE, and Steady state losses
-        
+        """Visualize the training loss history for SDF, ODE, and Steady state losses, each on its own log-scale axis,
+        since they differ by many orders of magnitude
+
         Input:
             history (list): List of loss values for each epoch, where each entry is a list of [loss_sdf, loss_ode, loss_steady]
         Output:
             None
         """
-
-        plt.figure(figsize=(10, 5))
-        plt.plot([h[0] for h in history], label='Loss SDF')
-        plt.plot([h[1] for h in history], label='Loss ODE')
-        plt.plot([h[2] for h in history], label='Loss Steady')
-        plt.xlabel('Epochs')
-        plt.ylabel('Loss')
-        plt.title('Training Loss Over Epochs')
-        plt.legend()
+        history = np.asarray(history)
+        epochs = np.arange(1, len(history) + 1)
+        fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+        for ax, values, name in zip(axes, history.T, ["Loss SDF", "Loss ODE", "Loss Steady"]):
+            ax.semilogy(epochs, values, marker="o")
+            ax.set_title(name)
+            ax.set_xlabel("Epochs")
+            ax.grid(True, which="both", alpha=0.3)
+        axes[0].set_ylabel("Loss")
+        plt.tight_layout()
         plt.show()
