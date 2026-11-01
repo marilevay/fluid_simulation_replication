@@ -1,3 +1,8 @@
+# PCA of the latent state trajectories 
+# The landscape of the latent spaces were explored through the eigenvalues of the Hessian from 
+# the learned energy function H(V(q))
+# without imposing any constraints, the energy function naturally learns to be convex around an equilibrium point 
+
 import numpy as np
 import torch as tc
 from scipy.spatial import ConvexHull
@@ -5,11 +10,6 @@ import matplotlib.pyplot as plt
 import torch.nn as nn
 from src.nirfs.data import MeshLoader
 from skimage.measure import marching_cubes
-
-# PCA of the latent state trajectories 
-# The landscape of the latent spaces were explored through the eigenvalues of the Hessian from 
-# the learned energy function H(V(q))
-# without imposing any constraints, the energy function naturally learns to be convex around an equilibrium point 
 
 class PCA:
     def __init__(self, latent_vectors, k=2, standardize=True, eps=1e-8):
@@ -131,13 +131,12 @@ class SimulationGenerator:
             tc.Tensor: Rolled out latent trajectory
         """ 
         t_eval = tc.arange(0, n_frames, stride, dtype=tc.float32, device=z0.device).expand(z0.shape[0], -1)
-        with tc.no_grad():
-            return self.dhnode.integrate_latent_ode(z0, t_eval)
+        return self.dhnode.rollout(z0, t_eval)
 
     def decode(self, q, grid_res=128, chunk=262_144): # INR + marching cubes to reconstruct the mesh on 64**3 batch size 
         """
         Decode the latent representation into a 3D mesh using an Implicit Neural Representation (INR) and marching cubes.
-        
+
         Input:
             q (tc.Tensor): Latent representation
             grid_res (int): Resolution of the 3D grid for marching cubes
