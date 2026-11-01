@@ -1,3 +1,6 @@
+# Mesh processing helpers, including normalization and metadata storage, 
+# as well as point cloud generation and dataset creation for training the INR model.
+
 import os
 import re
 import json
@@ -7,7 +10,6 @@ import igl
 import torch as tc
 from torch.utils.data import Dataset
 from pathlib import Path
-import polyscope as ps
 from tqdm import tqdm
 
 class MeshLoader:
@@ -290,56 +292,48 @@ class SampleProcessor:
         u = rng.uniform(size=(n_uniform, 1)) # u in [0, 1] 
         return gaussian_points / norms * np.power(u, 1/3)
 
-    def sample_uniformly(self, vertices, faces, max_reps=10):
-        """Sample points uniformly in the bounding box of the mesh and classify them as inside or outside
+    def sample_uniformly(self, vertices, faces, max_reps=20):
+        """Sample points uniformly inside the mesh, from its bounding box, and outside the mesh, from the unit ball
         
         Input:
             vertices (np.ndarray): Vertices of the mesh
             faces (np.ndarray): Faces of the mesh
-            max_reps (int): Maximum number of repetitions to sample points if not enough inside/outside points are found
+            max_reps (int): Maximum number of repetitions to sample points
         Output:
-            X (np.ndarray): Sampled points
-            SDF (np.ndarray): Signed distances of the sampled points
+            X (np.ndarray): Sampled points in 3D space
+            SDF (np.ndarray): Signed distance values for the sampled points
         """
-        
-        expected_inside = int(self.n_samples * self.inside_frac)
-        expected_outside = self.n_samples - expected_inside
+        n_inside = int(self.n_samples * self.inside_frac)
+        n_outside = self.n_samples - n_inside
 
-        # initialize arrays to store inside and outside points
-        X_inside, X_outside, SDF_inside, SDF_outside = np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0)
-        inside_count, outside_count = 0, 0
-
+        # inside: uniform points in the bounding box with negative signed distance are uniform inside the mesh
+        lo, hi = vertices.min(axis=0), vertices.max(axis=0)
+        X_inside, SDF_inside, count = [], [], 0
         for _ in range(max_reps):
-            if inside_count >= expected_inside and outside_count >= expected_outside:
+            X = np.random.uniform(lo, hi, size=(self.n_uniform, 3))
+            SDF = igl.signed_distance(X, vertices, faces)[0]
+            X_inside.append(X[SDF < 0]); SDF_inside.append(SDF[SDF < 0])
+            count += int((SDF < 0).sum())
+            if count >= n_inside:
                 break
 
-            # Sample random points in the bounding box
+        # outside: uniform points in the unit ball with positive signed distance
+        X_outside, SDF_outside, count = [], [], 0
+        for _ in range(max_reps):
             X = self.sample_ball(self.n_uniform)
-            # Compute signed distances
             SDF = igl.signed_distance(X, vertices, faces)[0]
+            X_outside.append(X[SDF >= 0]); SDF_outside.append(SDF[SDF >= 0])
+            count += int((SDF >= 0).sum())
+            if count >= n_outside:
+                break
 
-            # Use negative SDFs as a mask to classify points as inside or outside
-            negative_SDF = SDF < 0
+        X_inside, SDF_inside = np.concatenate(X_inside), np.concatenate(SDF_inside)
+        X_outside, SDF_outside = np.concatenate(X_outside), np.concatenate(SDF_outside)
+        k = min(len(X_inside), len(X_outside), n_inside, n_outside)
 
-            # Check if we have enough inside and outside points
-            if inside_count < expected_inside:
-                X_inside = np.vstack([X_inside, X[negative_SDF]])
-                SDF_inside = np.hstack([SDF_inside, SDF[negative_SDF]])
-                inside_count += int(negative_SDF.sum())
-
-            if outside_count < expected_outside:
-                X_outside = np.vstack([X_outside, X[~negative_SDF]])
-                SDF_outside = np.hstack([SDF_outside, SDF[~negative_SDF]])
-                outside_count += int((~negative_SDF).sum())
-
-        # Compute the minimum points to be distributed between inside and outside to ensure we have enough samples  
-        k = min(inside_count, outside_count, expected_outside, expected_inside)
-        
-        # Concatenate the inside and outside points
         X = np.concatenate([X_inside[:k], X_outside[:k]]).astype(np.float32)
         SDF = np.concatenate([SDF_inside[:k], SDF_outside[:k]]).astype(np.float32)
         random_index = np.random.permutation(len(X))
-
         return X[random_index], SDF[random_index]
 
     def generate_point_cloud(self, sim_id="mesh"):
@@ -406,23 +400,20 @@ class SDFDataset(Dataset):
     Compatible with DeepSDF training pipeline - supports latent code learning.
     """
     
-    def __init__(self, processed_dir, n_points, sim_ids = ["mesh"], seed_value=42, split='train'):
+    def __init__(self, processed_dir, n_points, sim_ids = ["mesh"], seed_value=42):
         """
         Initialize dataset from DataProcessor output.
-        
+
         Parameters:
-            n_points (int): Number of points to sample from each mesh
-            seed_value (int): Random seed for reproducibility
-            split (str): 'train' or 'val'
             processed_dir (str): Directory containing processed data
-            sim_ids (list): List of simulation IDs to include in the dataset
             n_points (int): Number of points to sample from each mesh
+            sim_ids (list): List of simulation IDs to include in the dataset
+            seed_value (int): Random seed for reproducibility
         """
-        self.split = split
         self.seed = np.random.seed(seed_value)
         self.n_points = n_points
-        
-        # Get file list for this split
+
+        # Get the file list of the simulations
         self.files, self.frame_index = self.build_index(processed_dir, sim_ids)
 
     def build_index(self, processed_dir, simulation_ids):
