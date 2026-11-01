@@ -231,15 +231,15 @@ On Colab, all plots run and the polyscope viewers are skipped, since they need a
 | | Paper | This replication |
 |---|---|---|
 | Solver | FLIP Fluids | Mantaflow |
-| Training data | 51 simulations, ~500 frames | 4 simulations, 250 frames |
-| SDF samples per mesh | 250k inside, 250k outside | `n_samples` (default 100k, half inside) |
+| Training data | 51 simulations, ~500 frames | 6 simulations, 250 frames (the smoke run uses 2) |
+| SDF samples per mesh | 250k inside, 250k outside | `n_samples` = 10k: 5k uniform inside the mesh, 5k uniform outside it in the unit ball |
 | INR | 8 layers, 256 neurons, tanh | same |
 | Energy function | 2 layers, 128 neurons, tanh | same |
 | Latent dimension | 32 (z has 64) | same |
 | Point sampling weight | (\|s\|+1)^-10 | same |
 | Geometry weight | 5 until the end of radial expansion, then 1 | same; the end of radial expansion is the first local maximum of the cross-sectional area orthogonal to the collision axis |
 | Loss | L_SDF + λ L_ODE + L_steady, λ from 2 to 2000 | same, with segment length doubling every 10 epochs |
-| Steady state | t_steady = 1200, N = 10, Δt = 10 | same |
+| Steady state | t_steady = 1200, N = 10, Δt = 10 | 11 frames from 1200 to 1300, Δt = 10 |
 | ODE solver | Tsit5, adaptive | Tsit5 with a PID controller (torchode) |
 
 Normalization: every simulation is centred on its frame-0 volume centroid and scaled by one **shared** factor (the smallest per-simulation scale), so all frames fit the unit sphere and sizes stay comparable across simulations.
@@ -253,8 +253,8 @@ The paper has no validation set. NIRFS is evaluated through physical consistency
 - **Phase portraits**: first principal component of q against that of p, with the PCAs fitted on the buffer.
 - **Reconstruction vs. ground truth**: volume drift relative to the ground-truth initial volume, and centre-of-mass error.
 - **Novel simulations**: z0 sampled from the convex hull of the 2D PCA of the training z0, rolled out to 1.5× the training length; volume drift and centre-of-mass drift relative to their own first frame.
-- **Hessian of V at q = 0**: positive eigenvalues mean the learned energy is convex around the equilibrium.
-- **Timing**: ODE solve, SDF evaluation and marching cubes, compared with the Mantaflow bake time.
+- (TODO) **Hessian of V at q = 0**: positive eigenvalues mean the learned energy is convex around the equilibrium.
+- (TODO) **Timing**: ODE solve, SDF evaluation and marching cubes, compared with the Mantaflow bake time.
 
 ## Reference
 
