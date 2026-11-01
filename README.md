@@ -7,14 +7,14 @@ NIRFS learns two networks jointly from a set of simulations:
 - an **INR decoder** `D(q, x)` that maps a latent geometry vector `q` and a point `x` to a signed distance, so every frame is an implicit surface;
 - a **latent damped Hamiltonian neural ODE** (DHNODE) that evolves the latent state `z = (q, p)` in time.
 
-A new simulation is then an ODE solve in a 64-dimensional latent space followed by marching cubes, instead of a full fluid solve, which is the main contribution of the publication. 
+A new simulation is then an ODE solve in a 64-dimensional latent space followed by marching cubes, instead of a full fluid solve.
 
 ## Repository layout
 
 ```
 IL181_Project/
 ├── src/nirfs/
-│   ├── config.py      default settings, run paths, train/held-out split, config.json I/O
+│   ├── config.py      default settings, run paths, config.json I/O
 │   ├── data.py        MeshLoader (normalization, volume, COM, geometry weights, metadata),
 │   │                  SampleProcessor (SDF samples), SDFDataset, SegmentDataset
 │   ├── inr.py         INR decoder: 8 fully connected layers, 256 neurons, tanh
@@ -35,18 +35,36 @@ IL181_Project/
 
 ### Simulations
 
-Six Mantaflow simulations of two droplets colliding in zero gravity, 250 frames each:
+Six Mantaflow simulations of two droplets colliding in zero gravity, 250 frames each. All of them use the same two droplets, a large one (r1 = 0.25 m) and a small one (r2 = 0.15 m), so the total volume is the same in every simulation: 4/3·π·(r1³ + r2³) ≈ 0.080 m³. The droplets move towards each other with equal and opposite velocities, all in the xz plane (y = 0).
 
-| Simulation | Collision | Speed per droplet (m/s) | Split |
-|---|---|---|---|
-| sim_001 | diagonal | 0.25 | train |
-| sim_002 | diagonal | 0.32 | held out |
-| sim_003 | diagonal | 0.39 | train |
-| sim_004 | head-on along x | 0.20 | train |
-| sim_005 | head-on along x | 0.25 | held out |
-| sim_006 | head-on along x | 0.30 | train |
+Initial conditions from each `setup.json` (Blender world units, m and m/s):
 
-The radii are the same in all simulations (r1 = 0.25 m, r2 = 0.15 m), so the total volume is constant. The held-out simulations are the middle speed of each collision type, which tests interpolation.
+| Simulation | x1 (large droplet) | v1 | x2 (small droplet) | v2 | 
+|---|---|---|---|---|
+| sim_001 | (−0.2, 0, 0.1) | (0.20, 0, −0.15) | (0.2, 0, −0.2) | (−0.20, 0, 0.15) |
+| sim_002 | (−0.2, 0, 0.1) | (0.25, 0, −0.20) | (0.2, 0, −0.2) | (−0.25, 0, 0.20) |
+| sim_003 | (−0.2, 0, 0.1) | (0.30, 0, −0.25) | (0.2, 0, −0.2) | (−0.30, 0, 0.25) | 
+| sim_004 | (−0.3, 0, 0) | (0.20, 0, 0) | (0.3, 0, 0) | (−0.20, 0, 0) |
+| sim_005 | (−0.3, 0, 0) | (0.25, 0, 0) | (0.3, 0, 0) | (−0.25, 0, 0) |
+| sim_006 | (−0.3, 0, 0) | (0.30, 0, 0) | (0.3, 0, 0) | (−0.30, 0, 0) | 
+
+Collision quantities derived from these values (the same ones `MeshLoader.collision_parameters` stores in the metadata):
+
+| Simulation | Collision | Collision axis (angle below x) | Relative speed | Impact offset | Gap at frame 1 | Time to contact | Centre-of-mass velocity |
+|---|---|---|---|---|---|---|---|
+| sim_001 | diagonal, head-on | 36.9° | 0.50 | 0.00 | 0.1 m | 0.20 s | (0.13, 0, −0.10) |
+| sim_002 | diagonal, slightly off-centre | 38.7° | 0.64 | 0.04 | 0.1 m | 0.16 s | (0.16, 0, −0.13) |
+| sim_003 | diagonal, slightly off-centre | 39.8° | 0.78 | 0.06 | 0.1 m | 0.13 s | (0.19, 0, −0.16) |
+| sim_004 | along x, head-on | 0° | 0.40 | 0.00 | 0.2 m | 0.50 s | (0.13, 0, 0) |
+| sim_005 | along x, head-on | 0° | 0.50 | 0.00 | 0.2 m | 0.40 s | (0.16, 0, 0) |
+| sim_006 | along x, head-on | 0° | 0.60 | 0.00 | 0.2 m | 0.33 s | (0.19, 0, 0) |
+
+- **Collision axis**: direction of the relative velocity v1 − v2. In the diagonal simulations the line between the droplet centres is at 36.9° below the x axis; only in sim_001 does the velocity point exactly along it.
+- **Impact offset**: distance between the droplet centres perpendicular to the collision axis, divided by r1 + r2. 0 is a head-on collision. sim_002 and sim_003 increase the velocity faster in z than in x, so they become slightly off-centre.
+- **Gap and time to contact**: distance between the droplet surfaces at frame 1, and the time it takes to close it at the relative speed.
+- **Centre-of-mass velocity**: (r1³ v1 + r2³ v2) / (r1³ + r2³). The velocities are equal and opposite, but the large droplet has about 4.6 times the volume of the small one, so the merged droplet keeps moving in the direction of v1. The total momentum is conserved, so the centre of mass moves on a straight line at this constant velocity.
+
+The speeds form two families of three: three diagonal collisions and three collisions along x. All six simulations are used for training.
 
 The paper trains on 51 simulations of about 500 frames each, so this dataset is much smaller. With 4 training simulations, novel simulations sampled from the convex hull of z0 lie close to the training set.
 
@@ -77,20 +95,35 @@ Each simulation folder has a hand-written `setup.json` with the initial conditio
 
 ### Where the dataset lives
 
-The dataset is about 9 GB with the Mantaflow cache and 3.9 GB without it, so it is **not in the repository**. Only the meshes and `setup.json` are used; the `cache/` folders (OpenVDB and `.uni` files) are never read.
+The dataset is about 3.9 GB, so it is **not in the repository**. It lives in a shared Google Drive folder, `IL181-NIRFS`:
 
-The canonical copy is a single archive of the meshes and setup files, extracted to `data/raw/`:
-
-```bash
-zip -r nirfs_dataset.zip data/raw/*/setup.json data/raw/*/mesh
+```
+IL181-NIRFS/
+├── src/nirfs/*.py
+├── nirfs_dataset.zip        data/raw/sim_00X/{setup.json, mesh/}
+├── nirfs_processed.zip      data/processed/ (metadata and SDF samples, created by the first run)
+└── runs/<run_name>/         checkpoints and config.json of each run
 ```
 
-- **For training on Colab**, the archive is extracted on Google Drive under `MyDrive/IL181-NIRFS/`, next to `src/`, so the Drive folder has the same layout as the repository.
-- **For local evaluation**, the same archive is extracted into the local project folder.
+Only the meshes and `setup.json` of each simulation are included. The Mantaflow `cache/` folders (OpenVDB and `.uni` files) are never read, so they are not shared.
 
-Keeping one archive means the local copy and the Drive copy cannot drift apart. For a public release, the archive belongs on a host with a persistent identifier (for example Zenodo), linked from here.
+The data is kept as zip archives because Colab reads thousands of small files from Drive slowly. At the start of each session, the notebooks extract the archives to the Colab machine's local disk (`/content/data/`) and work from there. Checkpoints and configs are written directly to `runs/` on Drive, so they survive a disconnect.
 
-`data/processed/` and `runs/` are outputs and can always be regenerated from `data/raw/`.
+`nirfs_processed.zip` and `runs/` are outputs and can always be regenerated from `nirfs_dataset.zip`.
+
+### Contents of nirfs_processed.zip
+
+```
+data/processed/
+├── sim_00X_metadata.json                         per simulation
+├── sim_00X_fluid_mesh_NNNN_sampled_points.npy    per frame, (n_samples, 3) float32
+└── sim_00X_fluid_mesh_NNNN_signed_distances.npy  per frame, (n_samples,) float32
+```
+
+- **SDF samples**: points in the normalized unit sphere and their signed distance to the mesh (negative inside). Half are inside the fluid, half outside.
+- **Metadata**: collision parameters derived from `setup.json` (axis, relative speed, impact offset, end of radial expansion), the normalization (centre, shared scale), and per-frame volume, volume drift (%), centre of mass, cross-sectional area and geometry weight. Volumes and centres of mass are in Blender units; areas are in normalized units.
+
+No figures are stored; the notebooks plot them from the metadata.
 
 ## Environment
 
@@ -123,25 +156,41 @@ In VS Code, select the `nirfs` environment as the notebook kernel.
 The notebooks can run on a Colab GPU runtime from VS Code with the Colab extension, or in the browser. Colab already has `torch`, `numpy`, `scipy`, `matplotlib` and `tqdm`; the first notebook cell installs the rest:
 
 ```
-%pip install torchode libigl polyscope scikit-image
+%pip install torchode libigl scikit-image
 ```
 
 The notebooks find the project root themselves: on Colab they mount Drive and use `MyDrive/IL181-NIRFS`; locally they use the folder above `notebooks/`.
 
+**From VS Code (Colab extension)**
+
+1. Install the Google Colab extension and open a notebook from this repository.
+2. **Select Kernel → Colab → New Colab Server**, sign in with Google, and pick a GPU (T4, L4 or A100).
+3. Run the cells. `drive.mount` asks for Drive access in the browser the first time.
+
+The notebook files stay local, but the code is imported from `src/` in the Drive folder. After editing a file in `src/nirfs/`, upload it to the same place on Drive and choose **Restart** on the kernel; otherwise the runtime keeps the old version. Progress bars print as plain text rather than as widgets.
+
+**From the browser (colab.research.google.com)**
+
+1. **File → Upload notebook**, and choose a notebook from `notebooks/`.
+2. **Runtime → Change runtime type → GPU**.
+3. **Runtime → Run all**, and allow Drive access when asked.
+
+In `view.ipynb`, set `pio.renderers.default = "colab"` in the first cell so that the plotly figures render.
+
+In both cases, the extracted dataset lives in `/content`. **Restart session** keeps it. **Disconnect and delete runtime** removes it, so the next session extracts the zips from Drive again, which takes a few minutes. Checkpoints in `runs/` are on Drive and are kept either way.
+
 ## Running
 
-### 1. Upload to Drive
+### 1. Add the shared folder to your Drive
 
-```
-MyDrive/IL181-NIRFS/
-├── src/nirfs/*.py
-└── data/raw/sim_00X/{setup.json, mesh/}
-```
+Open the shared `IL181-NIRFS` folder in Google Drive and choose **Organize → Add shortcut → My Drive**. The notebooks mount Drive and look for the project at `MyDrive/IL181-NIRFS`; a folder that only appears under "Shared with me" is not visible at that path.
 
-Check after mounting that every simulation has 250 meshes:
+Training writes checkpoints to `runs/`, so you need **edit access** to the shared folder. With view access only, make a copy of the folder in your own Drive instead.
+
+After the dataset is extracted, check that every simulation has 250 meshes:
 
 ```python
-for sim in sorted((BASE / "data/raw").iterdir()):
+for sim in sorted(RAW.iterdir()):
     print(sim.name, len(list((sim / "mesh").glob("*.obj"))), (sim / "setup.json").exists())
 ```
 
@@ -150,11 +199,10 @@ for sim in sorted((BASE / "data/raw").iterdir()):
 In `train.ipynb`, the config cell is set to a short run on two simulations:
 
 ```python
-CONFIG = make_config(run_name="smoke", sim_ids=["sim_001", "sim_002"], held_out_ids=["sim_002"],
-                     epochs=2, checkpoint_every=1)
+CONFIG = make_config(run_name="smoke_5", sim_ids=["sim_001"])
 ```
 
-Run all cells on a GPU runtime. This checks every stage: metadata and geometry weights, SDF sampling, two epochs of training, checkpointing. It produces `runs/smoke/`. The SDF samples it writes are reused by the full run, so keep the sampling settings the same in both.
+Run all cells on a GPU runtime. This checks every stage: extracting the dataset, metadata and geometry weights, SDF sampling, five epochs of training, checkpointing. It produces `runs/smoke_5/` and `nirfs_processed.zip` on Drive. The SDF samples are reused by later runs, so keep the sampling settings the same in both.
 
 ### 3. Full run
 
@@ -164,17 +212,19 @@ CONFIG = make_config(epochs=500)
 
 All settings default to `DEFAULT_CONFIG` in `src/nirfs/config.py`; `make_config` rejects unknown keys. Training stops early when the relative rollout error falls below `tolerance`.
 
+The full run samples the four simulations the smoke run did not, and writes `nirfs_processed.zip` again so it contains all six. Later sessions extract it and skip the sampling.
+
 Colab sessions disconnect. Checkpoints are written to Drive every `checkpoint_every` epochs and at the end of training, together with the loss histories. Running the training cell again resumes from the last checkpoint.
 
 ### 4. Evaluation
 
-Set `RUN_NAME` in `evaluate.ipynb` and run it. It needs only:
+Set `RUN_NAME` in `evaluate.ipynb` and run it. It reads from the same shared folder:
 
 - `runs/<run_name>/` (checkpoint and `config.json`),
-- `data/processed/sim_00X_metadata.json` (ground-truth volume and centre of mass),
-- `data/raw/sim_00X/mesh/` (ground-truth overlay in the viewer).
+- the metadata in `nirfs_processed.zip` (ground-truth volume and centre of mass),
+- the meshes in `nirfs_dataset.zip` (ground-truth overlay in the viewer).
 
-To use the polyscope viewers, run it locally after downloading those files from Drive. On Colab the viewers are skipped and all plots still work.
+On Colab, all plots run and the polyscope viewers are skipped, since they need a local display. To use the viewers, run the notebook on a local kernel.
 
 ## Method notes
 
@@ -201,10 +251,10 @@ The paper has no validation set. NIRFS is evaluated through physical consistency
 - **Training curves**: SDF, ODE and steady-state losses, and the relative rollout error (mean squared error between the ODE rollout from z0 and the latent buffer, divided by the buffer variance).
 - **Rollout vs. buffer**: per-frame error for each training simulation.
 - **Phase portraits**: first principal component of q against that of p, with the PCAs fitted on the buffer.
+- **Reconstruction vs. ground truth**: volume drift relative to the ground-truth initial volume, and centre-of-mass error.
 - **Novel simulations**: z0 sampled from the convex hull of the 2D PCA of the training z0, rolled out to 1.5× the training length; volume drift and centre-of-mass drift relative to their own first frame.
-- [TODO] **Hessian of V at q = 0**: positive eigenvalues mean the learned energy is convex around the equilibrium.
-- [TODO] **Timing**: ODE solve, SDF evaluation and marching cubes, compared with the Mantaflow bake time.
-- [TODO] **Reconstruction vs. ground truth**: volume drift relative to the ground-truth initial volume, and centre-of-mass error.
+- **Hessian of V at q = 0**: positive eigenvalues mean the learned energy is convex around the equilibrium.
+- **Timing**: ODE solve, SDF evaluation and marching cubes, compared with the Mantaflow bake time.
 
 ## Reference
 
