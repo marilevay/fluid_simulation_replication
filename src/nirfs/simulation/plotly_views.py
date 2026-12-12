@@ -16,7 +16,16 @@ import torch as tc
 from tqdm import tqdm
 
 SCENE = dict(xaxis=dict(range=[-1, 1]), yaxis=dict(range=[-1, 1]), zaxis=dict(range=[-1, 1]), aspectmode="cube")
-OVERLAP_NOTE = " (closer overlap with the grey ground truth is better)"
+OVERLAP_NOTE = "closer overlap with the grey ground truth is better"
+# top margin of a figure, room for its two-line title
+TITLE_MARGIN = 80
+
+
+def figure_title(title, label, note=""):
+    """A two-line title, left-aligned: plotly does not wrap titles, so a long one runs off the figure. The trajectory
+    on the first line; the frame and the note in smaller type on the second."""
+    detail = ", ".join(part for part in (label, note) if part)
+    return dict(text=f"{title}<br><sup>{detail}</sup>" if detail else title, x=0.01, xanchor="left")
 
 
 # GROUND TRUTH
@@ -176,7 +185,7 @@ class TrajectoryViewer:
             bar.update()
             label = f"frame {t}" + ("" if decoded is not None else " (no decoded surface)")
             note = OVERLAP_NOTE if with_ground_truth else ""
-            frames.append(go.Frame(data=traces, name=str(t), layout=dict(title=f"{title}, {label}{note}")))
+            frames.append(go.Frame(data=traces, name=str(t), layout=dict(title=figure_title(title, label, note))))
 
         # FIGURE
         play = dict(frame=dict(duration=self.speed, redraw=True), transition=dict(duration=0), mode="immediate",
@@ -186,7 +195,7 @@ class TrajectoryViewer:
         bar.set_postfix_str(f"{len(frames)} frames, {n_vertices / 1e6:.1f}M vertices")
         fig = go.Figure(data=frames[0].data, frames=frames)
         fig.update_layout(
-            title=frames[0].layout.title.text, scene=SCENE, height=550, margin=dict(l=0, r=0, t=40, b=0),
+            title=frames[0].layout.title, scene=SCENE, height=550, margin=dict(l=0, r=0, t=TITLE_MARGIN, b=0),
             # keep the camera where the user rotated it while frames change
             uirevision="keep",
             updatemenus=[dict(type="buttons", direction="left", x=0, y=0, xanchor="left", yanchor="top",
@@ -226,9 +235,9 @@ class TrajectoryViewer:
                 fig.add_trace(mesh_trace(*decoded, "royalblue", 1.0, "NIRFS"))
             if truth is not None:
                 fig.add_trace(mesh_trace(*truth, "grey", 0.3, "Mantaflow"))
-            fig.update_layout(title=f"{title}, frame {t}" + ("" if decoded is not None else " (no decoded surface)")
-                                    + (OVERLAP_NOTE if truth is not None else ""),
-                              scene=SCENE, height=450, margin=dict(l=0, r=0, t=40, b=0))
+            label = f"frame {t}" + ("" if decoded is not None else " (no decoded surface)")
+            fig.update_layout(title=figure_title(title, label, OVERLAP_NOTE if truth is not None else ""),
+                              scene=SCENE, height=450, margin=dict(l=0, r=0, t=TITLE_MARGIN, b=0))
             figures.append(fig)
             bar.update()
 

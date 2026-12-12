@@ -91,11 +91,12 @@ def render_experiment(title, runs_dir, runs, note=""):
                     for i, n in enumerate(names))]
 
     # SETTINGS
-    loss_fig, loss_table, shared = plots.plot_run_losses(histories)
+    loss_fig, loss_table, _ = plots.plot_run_losses(histories)
     settings = loss_table.data.drop(columns=[c for c in loss_table.data.columns
                                              if c.startswith("final ") or c == "epochs trained"])
     setting_rows = [[html.escape(k)] + [html.escape(str(settings.loc[n, k])) for n in names] for k in settings.columns]
-    shared_text = ", ".join(f"{k}={plots._setting(v)}" for k, v in shared.items())
+    # every setting of a run is in its config.json; the page sits in figures/experiments/, two folders below runs/
+    configs = ", ".join(f'<a href="../../runs/{html.escape(n)}/config.json">{html.escape(n)}</a>' for n in names)
     settings_html = (_table(header, setting_rows) if setting_rows
                      else '<p class="sub">None of the main settings differ.</p>')
 
@@ -123,8 +124,8 @@ def render_experiment(title, runs_dir, runs, note=""):
     # PAGE
     sub = f"{' vs '.join(names)}{' · ' + note if note else ''}"
     return (f'<style>{CSS}</style><div class="nirfs-prof"><h2>{html.escape(title)}</h2><p class="sub">{html.escape(sub)}</p>'
-            f'<div class="card"><h3>What differs</h3><p class="sub">The main settings that differ; shared: '
-            f'{html.escape(shared_text) or "–"}.</p>{settings_html}</div>'
+            f'<div class="card"><h3>What differs</h3><p class="sub">The main settings that differ. Every setting is in '
+            f'each run\'s config.json: {configs}.</p>{settings_html}</div>'
             f'<div class="card"><h3>Results</h3><p class="sub">Recorded at the last checkpoint; the better value in bold '
             f'where lower or higher is better.</p>{results_html}</div>'
             f'<div class="card"><h3>Losses</h3>{_png(loss_fig, "Losses per epoch")}</div>'
