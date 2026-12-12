@@ -14,17 +14,30 @@ A new simulation is then an ODE solve in a 64-dimensional latent space followed 
 ```
 IL181_Project/
 ├── src/nirfs/
-│   ├── config.py      default settings, run paths, config.json I/O
-│   ├── data.py        MeshLoader (normalization, volume, COM, geometry weights, metadata),
-│   │                  SampleProcessor (SDF samples), SDFDataset, SegmentDataset
-│   ├── inr.py         INR decoder: 8 fully connected layers, 256 neurons, tanh
-│   ├── dhnode.py      DHNODE: energy MLP 2×128 tanh, diagonal mass and damping, Tsit5 via torchode
-│   ├── trainer.py     joint training with the latent buffer, curriculum, checkpoints
-│   ├── analysis.py    PCA, SimulationGenerator (novel z0 from the convex hull, rollout, decoding)
-│   └── visualize.py   polyscope viewers for trajectories and SDF samples
+│   ├── config.py           default settings, run paths, config.json I/O
+│   ├── trainer.py          joint training with the latent buffer, curriculum, checkpoints
+│   ├── storage.py          archives on Drive, loading a trained run
+│   ├── profiler.py         training and generation cost
+│   ├── architectures/
+│   │   ├── inr.py          INR decoder (8 layers, 256 neurons, tanh), decoding to SDF grids and meshes
+│   │   └── dhnode.py       DHNODE: potential V(q) 2×128 tanh, diagonal mass m and damping γ, Tsit5 via torchode
+│   ├── preprocessing/
+│   │   ├── meshes.py       MeshLoader: normalization, volume, centroid, geometry weights, metadata
+│   │   ├── sampling.py     SampleProcessor: SDF samples per frame
+│   │   └── datasets.py     SDFDataset, SegmentDataset
+│   ├── evaluation/
+│   │   ├── plots.py        every evaluation figure: losses, consistency, reconstruction, latent space, PCA
+│   │   ├── math_checks.py  derivatives, integrator convergence, energy balance, buffer consistency
+│   │   ├── latent_space.py PCA, learned potential and stability along the trajectories
+│   │   └── validation.py   reconstruction quality, leave-one-out cross-validation, run comparison
+│   └── simulation/
+│       ├── generator.py    SimulationGenerator: new z0 from the convex hull, rollout, decoding
+│       └── visualize.py    polyscope viewers for trajectories and SDF samples
 ├── notebooks/
 │   ├── train.ipynb     data preparation and training (Colab GPU)
-│   └── evaluate.ipynb  evaluation and visualization (local, or Colab without polyscope)
+│   ├── evaluate.ipynb  accuracy of a run: losses, consistency checks, reconstruction quality, cross-validation, latent dynamics
+│   ├── profile.ipynb   cost of a run: training time and memory, new z0 and generation speed (Colab GPU)
+│   └── view.ipynb      SDF samples, decoded buffer and rollout, novel simulations in 3D (plotly on Colab, polyscope locally)
 ├── data/               not versioned, see "Dataset"
 │   ├── raw/sim_00X/    mesh/*.obj and setup.json per simulation
 │   └── processed/      metadata and SDF samples, created by train.ipynb
@@ -99,7 +112,7 @@ The dataset is about 3.9 GB, so it is **not in the repository**. It lives in a s
 
 ```
 IL181-NIRFS/
-├── src/nirfs/*.py
+├── src/nirfs/                the code, with its subfolders and their __init__.py files
 ├── nirfs_dataset.zip        data/raw/sim_00X/{setup.json, mesh/}
 ├── nirfs_processed.zip      data/processed/ (metadata and SDF samples, created by the first run)
 └── runs/<run_name>/         checkpoints and config.json of each run
@@ -218,7 +231,7 @@ Colab sessions disconnect. Checkpoints are written to Drive every `checkpoint_ev
 
 ### 4. Evaluation
 
-Set `RUN_NAME` in `evaluate.ipynb` and run it. It reads from the same shared folder:
+Set `RUN_NAME` in `evaluate.ipynb` and run it to check whether the run reproduces its simulations. Then set the same `RUN_NAME` in `profile.ipynb` for its cost: the training time and memory, and the speed of generating simulations, which also saves the new z0 that `view.ipynb` rolls out. Both read from the same shared folder:
 
 - `runs/<run_name>/` (checkpoint and `config.json`),
 - the metadata in `nirfs_processed.zip` (ground-truth volume and centre of mass),
