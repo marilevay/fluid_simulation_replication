@@ -101,6 +101,10 @@ def render_experiment(title, runs_dir, runs, note=""):
 
     # RESULTS
     metrics = {n: checkpoint_metrics(runs_dir / n / "checkpoint_latest.pt") for n in names}
+    # L_steady switched off records 0, which is no result to compare
+    for n in names:
+        if not histories[n]["config"].get("steady_loss", True):
+            metrics[n]["loss_steady"] = None
     results_html = _table(header, _compare_rows({label: [metrics[n].get(key) for n in names]
                                                  for key, (label, _) in METRICS.items()},
                                                 {label: better for label, better in METRICS.values()}))
