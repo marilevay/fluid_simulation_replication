@@ -285,7 +285,8 @@ class TrajectoryViewer:
 def run_viewer(storage, run_name, sim=0, checkpoint="checkpoint_latest.pt", device="cpu", ground_truth_res=48,
                **options):
     """Load a run from storage and build a plotly TrajectoryViewer of one of its training simulations over the zipped
-    ground truth, as view.ipynb does on Colab; figures are saved to the run's figures/ folder.
+    ground truth, as view.ipynb does on Colab, with the run's new initial states if profiling_and_generation.ipynb
+    sampled them from this checkpoint; figures are saved to the run's figures/ folder.
 
     Inputs:
         storage (Path): folder with runs/, the dataset zip and the processed zips (IL181-NIRFS on Drive)
@@ -299,15 +300,17 @@ def run_viewer(storage, run_name, sim=0, checkpoint="checkpoint_latest.pt", devi
         viewer (TrajectoryViewer)
         z_buffer (torch.Tensor): the run's buffer, (n_sims, n_frames, 2d)
         sim_id (str): the simulation shown
+        novel (dict or None): the new initial states (z0_new, on device) and their length in frames (n_extrapolate),
+            None if none were sampled from this checkpoint
     """
     import json
 
     from src.nirfs.simulation.generator import SimulationGenerator
-    from src.nirfs.storage import DATASET_ZIP, checkpoint_suffix, load_run, processed_zip
+    from src.nirfs.storage import DATASET_ZIP, checkpoint_suffix, load_novel_z0, load_run, processed_zip
 
     # RUN
     storage = Path(storage)
-    config, dhnode, inr, z_buffer, _ = load_run(storage / "runs" / run_name, device, checkpoint=checkpoint)
+    config, dhnode, inr, z_buffer, saved = load_run(storage / "runs" / run_name, device, checkpoint=checkpoint)
     sim_id = config["train_ids"][sim]
 
     # NORMALIZATION OF THE SIMULATION, AS IN TRAINING
@@ -325,4 +328,9 @@ def run_viewer(storage, run_name, sim=0, checkpoint="checkpoint_latest.pt", devi
                               n_frames=z_buffer.shape[1], ground_truth=ground_truth, polyscope=False,
                               save_dir=storage / "runs" / run_name / "figures", name_suffix=checkpoint_suffix(checkpoint),
                               page_title=run_name, **options)
-    return viewer, z_buffer, sim_id
+
+    # NEW SIMULATIONS
+    novel = load_novel_z0(storage / "runs" / run_name, checkpoint, saved)
+    if novel is not None:
+        novel = {**novel, "z0_new": novel["z0_new"].to(z_buffer.device)}
+    return viewer, z_buffer, sim_id, novel
