@@ -37,8 +37,7 @@ To retrain a run, copy its `config.json` settings into [`train.ipynb`](notebooks
 | File | Contents |
 |---|---|
 | [docs/dataset.md](docs/dataset.md) | the six simulations and their collision parameters, the Blender setup, `setup.json`, where the data lives on Drive, and what the processed archives contain |
-| [docs/running.md](docs/running.md) | environment (local and Colab), configuring and training a run, cross-validation folds, and which notebook to use for what |
-| [docs/method.md](docs/method.md) | the paper against this replication, setting by setting, and what is evaluated |
+| [docs/running.md](docs/running.md) | environment (local and Colab), configuring and training a run on Google Drive |
 | [src/nirfs/config.py](src/nirfs/config.py) | every default setting, with its source (NIRFS section, DeepSDF, deviation or unspecified) |
 | [REPORT.md](REPORT.md) | the replication study: questions, runs and findings |
 
